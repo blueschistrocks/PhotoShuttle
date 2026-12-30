@@ -1,0 +1,37 @@
+name: Build app
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Create Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build without signing (Sideloadly signs it later)
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project PhotoShuttle.xcodeproj -target PhotoShuttle \
+            -configuration Release -sdk iphoneos SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee build.log
+      - name: Show errors
+        if: failure()
+        run: grep -E "error:" build.log | sort -u || true
+      - name: Package the .ipa
+        run: |
+          mkdir Payload
+          cp -R build/Release-iphoneos/PhotoShuttle.app Payload/
+          zip -qry PhotoShuttle.ipa Payload
+      - uses: actions/upload-artifact@v6
+        with:
+          name: PhotoShuttle-ipa
+          path: PhotoShuttle.ipa
+          if-no-files-found: error
