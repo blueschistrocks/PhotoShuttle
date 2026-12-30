@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Photo Shuttle</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#f4f6f5;--card:#fff;--ink:#17211f;--soft:#5b6966;--line:#d5dcda;--go:#0e7a6f;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#121716;--card:#1d2523;--ink:#eaf0ee;--soft:#9eada9;--line:#34403d;--go:#4cc2b3;--on:#06211d}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Ubuntu,sans-serif}
+button{font:inherit;font-weight:600;border:0;border-radius:8px;padding:10px 18px;background:var(--go);color:var(--on);cursor:pointer}
+button.plain{background:none;color:var(--go);padding:10px 8px}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+#login{max-width:360px;margin:16vh auto 0;padding:0 20px}
+h1{font-size:28px;line-height:1.2;margin:0 0 8px}p{margin:0 0 20px;color:var(--soft)}
+#code{width:100%;font:600 32px/1.2 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.2em;padding:12px 14px;margin:6px 0 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+#login button{width:100%}.err{color:#c2362b;margin:12px 0 0}
+@media(prefers-color-scheme:dark){.err{color:#ff9a8f}}
+header{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:14px 24px;background:var(--card);border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0}#count{color:var(--soft);margin-right:auto}
+#note{padding:12px 24px;background:#ffe9b8;color:#4a3500}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:16px;padding:24px;margin:0;list-style:none}
+#grid li{min-width:0}
+.pic{position:relative;display:block;cursor:pointer}
+.pic img{display:block;width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;background:var(--line)}
+.pic input{position:absolute;top:10px;left:10px;width:22px;height:22px;accent-color:var(--go)}
+.pic:has(input:checked) img{outline:4px solid var(--go)}
+.pic span{position:absolute;right:8px;bottom:8px;background:#000a;color:#fff;font-size:12px;border-radius:4px;padding:1px 6px}
+.row{display:flex;gap:8px;font-size:14px;margin-top:6px}.row b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.row a{color:var(--go);font-weight:600}
+#empty{text-align:center;padding:18vh 24px;color:var(--soft)}
+</style>
+</head>
+<body>
+<form id="login" hidden>
+  <h1>Get your photos</h1>
+  <p>Enter the 6-digit code shown in Photo Shuttle on your iPhone.</p>
+  <label for="code">Code</label>
+  <input id="code" inputmode="numeric" autocomplete="off" maxlength="6" required>
+  <button>Continue</button>
+  <div class="err" id="err" role="alert"></div>
+</form>
+<div id="app" hidden>
+  <header>
+    <h1>Photo Shuttle</h1><span id="count"></span>
+    <button class="plain" id="clear" hidden>Clear selection</button>
+    <button id="get">Download all</button>
+  </header>
+  <div id="note" role="status" hidden>Can't reach your iPhone. Open Photo Shuttle on it and keep it on screen.</div>
+  <ul id="grid"></ul>
+  <div id="empty">No photos yet. Tap “Add photos” on your iPhone and they'll appear here.</div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let files = [], maxZip = 4e9, picked = new Set(), shown = '', timer;
+
+const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(2) + ' GB';
+
+function make(tag, props) { return Object.assign(document.createElement(tag), props); }
+
+function showLogin() {
+  clearTimeout(timer);
+  $('app').hidden = true; $('login').hidden = false; $('code').focus();
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    const r = await fetch('/api/files');
+    if (r.status === 401) return showLogin();
+    if (!r.ok) throw 0;
+    const d = await r.json();
+    files = d.files; maxZip = d.maxZipSize;
+    $('note').hidden = true; $('login').hidden = true; $('app').hidden = false;
+    draw();
+  } catch {
+    $('login').hidden = true; $('app').hidden = false; $('note').hidden = false;
+  }
+  timer = setTimeout(refresh, 3000);
+}
+
+function draw() {
+  const ids = files.map(f => f.id).join();
+  picked = new Set([...picked].filter(id => files.some(f => f.id === id)));
+  if (ids !== shown) {
+    shown = ids;
+    $('grid').replaceChildren(...files.map(f => {
+      const li = make('li'), pic = make('label', { className: 'pic' }), row = make('div', { className: 'row' });
+      const box = make('input', { type: 'checkbox', checked: picked.has(f.id) });
+      box.setAttribute('aria-label', 'Select ' + f.name);
+      box.onchange = () => { box.checked ? picked.add(f.id) : picked.delete(f.id); bar(); };
+      pic.append(make('img', { src: '/thumb/' + f.id, alt: '', loading: 'lazy' }), box);
+      if (f.isVideo) pic.append(make('span', { textContent: 'Video' }));
+      const link = make('a', { href: '/file/' + f.id, download: f.name, textContent: 'Save' });
+      link.setAttribute('aria-label', 'Save ' + f.name);
+      row.append(make('b', { textContent: f.name, title: f.name + ', ' + size(f.size) }), link);
+      li.append(pic, row);
+      return li;
+    }));
+  }
+  bar();
+}
+
+function bar() {
+  const list = chosen(), total = list.reduce((n, f) => n + f.size, 0);
+  $('empty').hidden = files.length > 0;
+  $('count').textContent = files.length ? files.length + (files.length === 1 ? ' item' : ' items') : '';
+  $('get').hidden = !files.length;
+  $('get').textContent = (picked.size ? `Download ${picked.size} selected` : 'Download all') + ` (${size(total)})`;
+  $('clear').hidden = !picked.size;
+}
+
+const chosen = () => picked.size ? files.filter(f => picked.has(f.id)) : files;
+
+function save(href, name) {
+  const a = make('a', { href, download: name });
+  document.body.append(a); a.click(); a.remove();
+}
+
+$('get').onclick = async () => {
+  const list = chosen();
+  if (list.length === 1) return save('/file/' + list[0].id, list[0].name);
+  // The ZIP limit is about 4 GB, and very long selections don't fit in a link.
+  const fits = list.reduce((n, f) => n + f.size, 0) <= maxZip;
+  if (fits && !picked.size) return save('/photos.zip', 'iPhone photos.zip');
+  if (fits && list.length <= 200) return save('/photos.zip?ids=' + list.map(f => f.id).join(), 'iPhone photos.zip');
+  $('get').disabled = true;
+  for (const f of list) { save('/file/' + f.id, f.name); await new Promise(r => setTimeout(r, 1000)); }
+  $('get').disabled = false;
+};
+
+$('clear').onclick = () => { picked.clear(); shown = ''; draw(); };
+
+$('login').onsubmit = async e => {
+  e.preventDefault(); $('err').textContent = '';
+  try {
+    const r = await fetch('/api/login', { method: 'POST', headers: { 'X-Code': $('code').value.trim() } });
+    if (r.ok) return refresh();
+    $('err').textContent = "That code didn't match. Check the code on your iPhone and try again.";
+    $('code').select();
+  } catch { $('err').textContent = "Can't reach your iPhone. Open Photo Shuttle on it and try again."; }
+};
+refresh();
+</script>
+</body>
+</html>
